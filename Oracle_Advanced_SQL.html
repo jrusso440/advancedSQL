@@ -1,0 +1,88 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Oracle Advanced SQL | Summit Retail</title><style>body{margin:0;font:17px/1.6 system-ui;color:#172b40;background:#f4f7fa}header{background:#142d45;color:white;padding:48px max(5%,calc((100% - 1000px)/2))}header h1{font-size:2.5rem;line-height:1.15}main{max-width:1000px;margin:auto;padding:24px}section{background:white;border:1px solid #dce4eb;border-radius:12px;padding:26px;margin:24px 0}h2{color:#125e72}h3{margin-top:28px}pre{background:#172b40;color:#e6f3ff;padding:18px;border-radius:8px;overflow:auto;font-size:15px;line-height:1.45}table{border-collapse:collapse;width:100%;margin:16px 0}th,td{padding:9px 12px;border-bottom:1px solid #dce4eb;text-align:left}th{background:#e7f0f4}button{cursor:pointer;padding:7px 12px;border:1px solid #8198a8;border-radius:5px;background:white}input[type=number]{width:100px;padding:6px}label{display:block;margin:8px 0}.flow{display:flex;flex-wrap:wrap;align-items:center;gap:10px}.node{background:#e7f0f4;border:1px solid #9bbbc8;padding:12px;border-radius:7px;text-align:center;flex:1}.note{border-left:4px solid #16838b;padding:10px 16px;background:#eef7f7}nav a{margin-right:16px;color:#125e72}code{font-family:Consolas,monospace} @media print{body{background:white}section{break-inside:auto}pre{white-space:pre-wrap;color:black;background:#eee}button,nav{display:none}header{color:black;background:white}}</style></head><body><header><small>SUMMIT RETAIL / ORACLE DATABASE 19c+</small><h1>Advanced SQL for Data Warehousing</h1><p>WITH · DENSE_RANK · GROUPING SETS</p></header><main><nav><a href="#cte">WITH</a><a href="#rank">Ranking</a><a href="#sets">Grouping sets</a><a href="#combine">Combined example</a><a href="#practice">Exercises</a></nav><section><h2>Learning objectives and warehouse context</h2><p>Organize complex queries with common table expressions, rank aggregated sales, and produce multiple levels of totals in a single report.</p><div class="flow"><div class="node">DIM_DATE<br>year_number, quarter_number, month_number</div><div class="node">FACT_SALES<br>date_key, product_key, store_key, customer_key, net_amount</div><div class="node">DIM_PRODUCT<br>product_name, category_name</div></div><p>DIM_STORE and DIM_CUSTOMER also join to FACT_SALES through their surrogate keys. The fact grain is one order line. All displayed results below are illustrative, not live Oracle results.</p></section>
+<section id="cte"><h2>1. WITH — common table expressions</h2><p>A CTE is a named query result scoped to one SQL statement. Oracle calls this subquery factoring. It does not create a permanent table or view. The optimizer may inline or materialize it; performance is not guaranteed to improve.</p><h3>Basic syntax</h3><pre>WITH query_name AS (
+    SELECT columns FROM table_name
+)
+SELECT * FROM query_name;</pre><h3>Products generating more than $2,000</h3><pre>WITH product_revenue AS (
+    SELECT p.product_name, SUM(f.net_amount) AS revenue
+    FROM fact_sales f
+    JOIN dim_product p ON f.product_key = p.product_key
+    GROUP BY p.product_name
+)
+SELECT product_name, revenue
+FROM product_revenue
+WHERE revenue &gt; 2000
+ORDER BY revenue DESC;</pre><div class="flow"><div class="node">Join warehouse tables</div>→<div class="node">Aggregate product revenue</div>→<div class="node">Filter revenue &gt; 2000</div></div><table><tr><th>Product</th><th>Revenue</th></tr><tr><td>Monitor</td><td>5000</td></tr><tr><td>Desk</td><td>4000</td></tr><tr><td>Chair</td><td>4000</td></tr><tr><td>Keyboard</td><td>3000</td></tr></table><h3>Multiple CTEs: above-average product revenue</h3><pre>WITH product_revenue AS (
+    SELECT p.product_name, SUM(f.net_amount) AS revenue
+    FROM fact_sales f
+    JOIN dim_product p ON f.product_key = p.product_key
+    GROUP BY p.product_name
+), average_revenue AS (
+    SELECT AVG(revenue) AS avg_revenue FROM product_revenue
+)
+SELECT p.product_name, p.revenue, a.avg_revenue
+FROM product_revenue p CROSS JOIN average_revenue a
+WHERE p.revenue &gt; a.avg_revenue;</pre><p>Later CTEs can reference earlier ones. The cross join attaches the single average value to each product. This improves readability and allows reuse of intermediate query definitions.</p></section>
+<section id="rank"><h2>2. DENSE_RANK — analytical ranking</h2><p>ROW_NUMBER assigns unique sequential numbers; RANK gives ties equal ranks and leaves gaps; DENSE_RANK gives ties equal ranks without gaps. PARTITION BY restarts ranking within each group.</p><pre>DENSE_RANK() OVER (ORDER BY revenue DESC)
+DENSE_RANK() OVER (PARTITION BY category_name ORDER BY revenue DESC)</pre><h3>Interactive ranking comparison</h3><p>Edit any revenue and observe all three rankings. Tied ROW_NUMBER values use the original product order for this simulation.</p><div id="rankInputs"></div><button onclick="resetRank()">Reset values</button><table id="rankTable"></table><h3>Rank products by total revenue</h3><pre>SELECT p.product_name, SUM(f.net_amount) AS revenue,
+       DENSE_RANK() OVER (ORDER BY SUM(f.net_amount) DESC) AS revenue_rank
+FROM fact_sales f
+JOIN dim_product p ON f.product_key = p.product_key
+GROUP BY p.product_name
+ORDER BY revenue_rank;</pre><h3>Rank within each category</h3><pre>SELECT p.category_name, p.product_name, SUM(f.net_amount) AS revenue,
+       DENSE_RANK() OVER (PARTITION BY p.category_name
+                         ORDER BY SUM(f.net_amount) DESC) AS revenue_rank
+FROM fact_sales f
+JOIN dim_product p ON f.product_key = p.product_key
+GROUP BY p.category_name, p.product_name
+ORDER BY p.category_name, revenue_rank;</pre><p>Ranking restarts at 1 for Electronics, Furniture and Office Supplies. If Desk and Chair tie, both receive rank 1 in Furniture.</p><h3>Top three revenue rankings with WITH</h3><pre>WITH ranked_products AS (
+    SELECT p.product_name, SUM(f.net_amount) AS revenue,
+           DENSE_RANK() OVER (ORDER BY SUM(f.net_amount) DESC) AS revenue_rank
+    FROM fact_sales f
+    JOIN dim_product p ON f.product_key = p.product_key
+    GROUP BY p.product_name
+)
+SELECT * FROM ranked_products
+WHERE revenue_rank &lt;= 3
+ORDER BY revenue_rank;</pre><p class="note">In Oracle 19c, an analytical function cannot be filtered in the WHERE clause of its own query block. The outer query solves this. Top three ranks may return more than three rows when ties occur. For deterministic ROW_NUMBER ties, specify an additional unique ordering column.</p></section>
+<section id="sets"><h2>3. GROUPING SETS — multiple aggregation levels</h2><p>Instead of writing separate GROUP BY queries for year totals, category totals and the grand total, specify the desired groupings in one statement. Empty parentheses represent the grand total.</p><pre>SELECT d.year_number, p.category_name, SUM(f.net_amount) AS revenue
+FROM fact_sales f
+JOIN dim_date d ON f.date_key = d.date_key
+JOIN dim_product p ON f.product_key = p.product_key
+GROUP BY GROUPING SETS (
+    (d.year_number, p.category_name),
+    (d.year_number),
+    (p.category_name),
+    ()
+);</pre><h3>Interactive aggregation simulator</h3><p>Select the levels to include. The illustrative data contains six year/category combinations.</p><div id="checks"></div><pre id="groupSQL"></pre><table id="groupTable"></table><p>NULL indicates a generated subtotal placeholder here. Actual data can also contain NULL, so use GROUPING() to distinguish the two. SQL result ordering requires ORDER BY.</p><h3>GROUPING() and readable labels</h3><p>GROUPING(column) returns 1 when the column is aggregated away, and 0 when it participates in the grouping.</p><pre>SELECT CASE WHEN GROUPING(d.year_number) = 1 THEN 'ALL YEARS'
+            ELSE TO_CHAR(d.year_number) END AS sales_year,
+       CASE WHEN GROUPING(p.category_name) = 1 THEN 'ALL CATEGORIES'
+            ELSE p.category_name END AS category,
+       SUM(f.net_amount) AS revenue
+FROM fact_sales f
+JOIN dim_date d ON f.date_key = d.date_key
+JOIN dim_product p ON f.product_key = p.product_key
+GROUP BY GROUPING SETS ((d.year_number, p.category_name),
+                        (d.year_number), ());</pre><h3>ROLLUP vs CUBE vs GROUPING SETS</h3><table><tr><th>Grouping</th><th>ROLLUP(A,B)</th><th>CUBE(A,B)</th><th>GROUPING SETS</th></tr><tr><td>(A,B)</td><td>Yes</td><td>Yes</td><td>Optional</td></tr><tr><td>(A)</td><td>Yes</td><td>Yes</td><td>Optional</td></tr><tr><td>(B)</td><td>No</td><td>Yes</td><td>Optional</td></tr><tr><td>()</td><td>Yes</td><td>Yes</td><td>Optional</td></tr></table><div class="flow"><div class="node">ROLLUP<br>Hierarchical totals<br>n + 1 sets</div><div class="node">CUBE<br>All combinations<br>2ⁿ sets</div><div class="node">GROUPING SETS<br>Explicit selection</div></div><p>These formulas count grouping sets for n ordinary columns, not result rows.</p></section>
+<section id="combine"><h2>4. Combining all three features</h2><p>Rank categories by annual revenue while retaining annual subtotals and a company grand total.</p><pre>WITH sales_summary AS (
+    SELECT d.year_number, p.category_name, SUM(f.net_amount) AS revenue,
+           GROUPING(d.year_number) AS g_year,
+           GROUPING(p.category_name) AS g_category
+    FROM fact_sales f
+    JOIN dim_date d ON f.date_key = d.date_key
+    JOIN dim_product p ON f.product_key = p.product_key
+    GROUP BY GROUPING SETS ((d.year_number, p.category_name),
+                            (d.year_number), ())
+), ranked_sales AS (
+    SELECT sales_summary.*,
+           CASE WHEN g_category = 0 THEN DENSE_RANK() OVER (
+               PARTITION BY year_number, g_category
+               ORDER BY revenue DESC) END AS category_rank
+    FROM sales_summary
+)
+SELECT CASE WHEN g_year = 1 THEN 'ALL YEARS'
+            ELSE TO_CHAR(year_number) END AS sales_year,
+       CASE WHEN g_category = 1 THEN 'ALL CATEGORIES'
+            ELSE category_name END AS category,
+       revenue, category_rank
+FROM ranked_sales
+ORDER BY g_year, year_number, g_category, category_rank;</pre><div class="flow"><div class="node">JOIN</div>→<div class="node">GROUPING SETS</div>→<div class="node">DENSE_RANK</div>→<div class="node">Format and sort</div></div><table><tr><th>Year</th><th>Category</th><th>Revenue</th><th>Rank</th></tr><tr><td>2025</td><td>Furniture</td><td>4000</td><td>1</td></tr><tr><td>2025</td><td>Electronics</td><td>3000</td><td>2</td></tr><tr><td>2025</td><td>Office Supplies</td><td>1000</td><td>3</td></tr><tr><td>2025</td><td>ALL CATEGORIES</td><td>8000</td><td>—</td></tr><tr><td>2026</td><td>Electronics</td><td>5000</td><td>1</td></tr><tr><td>2026</td><td>Furniture</td><td>4000</td><td>2</td></tr><tr><td>2026</td><td>Office Supplies</td><td>2000</td><td>3</td></tr><tr><td>2026</td><td>ALL CATEGORIES</td><td>11000</td><td>—</td></tr><tr><td>ALL YEARS</td><td>ALL CATEGORIES</td><td>19000</td><td>—</td></tr></table><p>The partition separates subtotal rows from category detail; CASE suppresses subtotal ranks. The diagram describes logical processing, not the physical execution plan.</p></section><section id="practice"><h2>5. Student exercises</h2><ol><li>Identify stores with above-average revenue using WITH.</li><li>Calculate monthly revenue using two CTEs.</li><li>Rank customers by total purchases.</li><li>Identify the top two product ranks within each category.</li><li>Generate revenue totals by store, category and company.</li><li>Compare RANK and DENSE_RANK when ties occur.</li><li>Generate annual store rankings with annual subtotals.</li></ol><p><strong>Takeaway:</strong> WITH organizes queries; DENSE_RANK ranks results; GROUPING SETS controls aggregation levels.</p></section></main><script>const names=['Monitor','Desk','Chair','Keyboard','Pen Set','Notebook'],initial=[5000,4000,4000,3000,2000,1000];const money=n=>n.toLocaleString('en-US',{style:'currency',currency:'USD'});document.getElementById('rankInputs').innerHTML=names.map((n,i)=>`<label>${n} <input type="number" min="0" id="r${i}" value="${initial[i]}" oninput="rank()"></label>`).join('');function rank(){let a=names.map((n,i)=>({n,v:Math.max(0,Number(document.getElementById('r'+i).value)||0),i})).sort((a,b)=>b.v-a.v||a.i-b.i);let distinct=[...new Set(a.map(x=>x.v))];document.getElementById('rankTable').innerHTML='<tr><th>Product</th><th>Revenue</th><th>ROW_NUMBER</th><th>RANK</th><th>DENSE_RANK</th></tr>'+a.map((x,i)=>`<tr><td>${x.n}</td><td>${money(x.v)}</td><td>${i+1}</td><td>${a.findIndex(y=>y.v===x.v)+1}</td><td>${distinct.indexOf(x.v)+1}</td></tr>`).join('')}function resetRank(){initial.forEach((v,i)=>document.getElementById('r'+i).value=v);rank()}rank();const labels=['Year and category detail','Year subtotals','Category subtotals','Grand total'],clauses=['(d.year_number, p.category_name)','(d.year_number)','(p.category_name)','()'],cats=['Electronics','Furniture','Office Supplies'],data=[[3000,4000,1000],[5000,4000,2000]];document.getElementById('checks').innerHTML=labels.map((l,i)=>`<label><input type="checkbox" id="g${i}" checked onchange="group()"> ${l}</label>`).join('');function group(){let on=labels.map((_,i)=>document.getElementById('g'+i).checked),rows=[];if(on[0])data.forEach((a,i)=>a.forEach((v,j)=>rows.push([2025+i,cats[j],v])));if(on[1])data.forEach((a,i)=>rows.push([2025+i,'NULL',a.reduce((x,y)=>x+y,0)]));if(on[2])cats.forEach((c,j)=>rows.push(['NULL',c,data[0][j]+data[1][j]]));if(on[3])rows.push(['NULL','NULL',19000]);document.getElementById('groupSQL').textContent=on.some(Boolean)?'GROUP BY GROUPING SETS (\n    '+clauses.filter((_,i)=>on[i]).join(',\n    ')+'\n)':'Select at least one grouping level.';document.getElementById('groupTable').innerHTML='<tr><th>Year</th><th>Category</th><th>Revenue</th></tr>'+rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td><td>${money(r[2])}</td></tr>`).join('')}group();document.querySelectorAll('pre').forEach(p=>{let b=document.createElement('button');b.textContent='Copy SQL';b.onclick=async()=>{try{await navigator.clipboard.writeText(p.textContent);b.textContent='Copied'}catch{let r=document.createRange();r.selectNodeContents(p);getSelection().removeAllRanges();getSelection().addRange(r);b.textContent='Selected — press Ctrl+C'}};p.before(b)});</script></body></html>
